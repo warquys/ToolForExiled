@@ -14,8 +14,8 @@ public class CoolDown : IEnumerator<float>
     public bool IsActive => CurrentCooldown > 0;
     public float CurrentCooldown => _coolDownTime - Timing.LocalTime;
 
-    float IEnumerator<float>.Current => _coolDownTime;
-    object IEnumerator.Current => _coolDownTime;
+    float IEnumerator<float>.Current => Math.Min(10 + Timing.LocalTime, _coolDownTime);
+    object IEnumerator.Current => ((IEnumerator<float>)this).Current;
 
     public CoolDown(float duration)
     {
@@ -43,7 +43,7 @@ public class CoolDown : IEnumerator<float>
 
     public void Start()
     {
-        _coolDownTime = Timing.WaitForSeconds(_coolDownTime);
+        _coolDownTime = Timing.WaitForSeconds(Duration);
     }
 
     public void Reset()
