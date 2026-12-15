@@ -26,29 +26,59 @@ public static class Extension
 
     private static readonly FieldInfo InnerEventField = typeof(Event<SendDataPlayerEventArgs>).GetField("innerEvent", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo InnerAsyncEventField = typeof(Event<SendDataPlayerEventArgs>).GetField("innerAsyncEvent", BindingFlags.Instance | BindingFlags.NonPublic);
-    private static Event<SendDataPlayerEventArgs> _handlersOf;
-    private static ICollection _handlers, _asyncHandlers;
+    private static readonly Dictionary<Event<SendDataPlayerEventArgs>, (ICollection Sync, ICollection Async)> _handlerLists = new();
+    private static readonly Dictionary<RoleTypeId, Event<SendDataPlayerEventArgs>> _sendPlayerDataByRole = new();
 
     /// <summary>
-    /// True when a plugin listens to <see cref="SendPlayerData"/>.
-    /// Read for each pair of players: the lists are fetched once per event instance.
+    /// Same as <see cref="SendPlayerData"/>, but only called when the player to see has this role:
+    /// prefer it, the legacy event is called for every pair of players at each tick.
+    /// </summary>
+    public static Event<SendDataPlayerEventArgs> GetSendPlayerData(RoleTypeId targetRole)
+    {
+        if (!_sendPlayerDataByRole.TryGetValue(targetRole, out var ev))
+            _sendPlayerDataByRole[targetRole] = ev = new Event<SendDataPlayerEventArgs>();
+        return ev;
+    }
+
+    internal static Event<SendDataPlayerEventArgs> FindSendPlayerData(RoleTypeId targetRole)
+        => _sendPlayerDataByRole.TryGetValue(targetRole, out var ev) ? ev : null;
+
+    /// <summary>
+    /// Whether an event has listeners, and async ones (they may keep the arguments: no reuse then).
+    /// The handler lists are read once per event instance, then only their Count.
+    /// </summary>
+    internal static void CountHandlers(Event<SendDataPlayerEventArgs> ev, ref bool any, ref bool async)
+    {
+        if (ev == null) return;
+        if (!_handlerLists.TryGetValue(ev, out var lists))
+            _handlerLists[ev] = lists = (InnerEventField?.GetValue(ev) as ICollection, InnerAsyncEventField?.GetValue(ev) as ICollection);
+
+        // Unknown Exiled layout: assume someone listens.
+        if (lists.Sync == null || lists.Async == null)
+        {
+            any = async = true;
+            return;
+        }
+
+        if (lists.Sync.Count != 0) any = true;
+        if (lists.Async.Count != 0) any = async = true;
+    }
+
+    /// <summary>
+    /// True when a plugin listens to <see cref="SendPlayerData"/> or to one of <see cref="GetSendPlayerData(RoleTypeId)"/>.
     /// </summary>
     internal static bool HasSendPlayerDataHandler
     {
         get
         {
-            var ev = _sendPlayerEventArgs;
-            if (ev == null) return false;
-            if (!ReferenceEquals(ev, _handlersOf))
+            bool any = false, async = false;
+            CountHandlers(_sendPlayerEventArgs, ref any, ref async);
+            foreach (var ev in _sendPlayerDataByRole.Values)
             {
-                _handlersOf = ev;
-                _handlers = InnerEventField?.GetValue(ev) as ICollection;
-                _asyncHandlers = InnerAsyncEventField?.GetValue(ev) as ICollection;
+                if (any) break;
+                CountHandlers(ev, ref any, ref async);
             }
-
-            // Unknown Exiled layout: assume someone listens.
-            if (_handlers == null || _asyncHandlers == null) return true;
-            return _handlers.Count != 0 || _asyncHandlers.Count != 0;
+            return any;
         }
     }
 

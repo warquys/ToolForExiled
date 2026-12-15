@@ -32,8 +32,9 @@ public static class SendPlayerDataPatch
         if (!Needed) return true;
         try
         {
-            __result = GetSyncData(Player.Get(receiver), Player.Get(target), fpmm, isInvisible,
-                Extension.HasSendPlayerDataHandler, out _);
+            bool legacyAny = false, legacyAsync = false;
+            Extension.CountHandlers(PlayerEvents.SendPlayerData, ref legacyAny, ref legacyAsync);
+            __result = GetSyncData(Player.Get(receiver), Player.Get(target), fpmm, isInvisible, legacyAny, legacyAsync, out _);
             return false;
         }
         catch (Exception ex)
@@ -56,7 +57,8 @@ public static class SendPlayerDataPatch
             ushort num = 0;
             VisibilityController visibilityController = (receiver.roleManager.CurrentRole as ICustomVisibilityRole)?.VisibilityController;
             var playerReceiver = Player.Get(receiver);
-            bool callEvent = Extension.HasSendPlayerDataHandler;
+            bool legacyAny = false, legacyAsync = false;
+            Extension.CountHandlers(PlayerEvents.SendPlayerData, ref legacyAny, ref legacyAsync);
             foreach (var hub in ReferenceHub.AllHubs)
             {
                 if (hub.isLocalPlayer || hub.netId == receiver.netId) continue;
@@ -67,7 +69,7 @@ public static class SendPlayerDataPatch
                 LabApi.Events.Handlers.PlayerEvents.OnValidatedVisibility(playerValidatedVisibilityEventArgs);
                 isInvisible = !playerValidatedVisibilityEventArgs.IsVisible;
 
-                var newSyncData = GetSyncData(playerReceiver, Player.Get(hub), fpcRole.FpcModule, isInvisible, callEvent, out var canSee);
+                var newSyncData = GetSyncData(playerReceiver, Player.Get(hub), fpcRole.FpcModule, isInvisible, legacyAny, legacyAsync, out var canSee);
                 if (canSee)
                 {
                     FpcServerPositionDistributor._bufferPlayerIDs[num] = hub.PlayerId;
@@ -119,8 +121,11 @@ public static class SendPlayerDataPatch
         _ => false,
     };
 
+    // One instance for every pair when no handler is async (sync handlers do not keep it): no allocation per pair.
+    private static readonly SendDataPlayerEventArgs SharedArgs = new(null, null);
+
     private static FpcSyncData GetSyncData(Player receiver, Player target,
-        FirstPersonMovementModule firstPersonModule, bool isInvisible, bool callEvent, out bool canSee)
+        FirstPersonMovementModule firstPersonModule, bool isInvisible, bool legacyAny, bool legacyAsync, out bool canSee)
     {
         if (receiver == null || target == null)
         {
@@ -136,18 +141,23 @@ public static class SendPlayerDataPatch
         // The game keeps the relative position of each player: computing it again (waypoint search) for each pair was costly.
         RelativePosition position = firstPersonModule.RelativePosition;
 
-        // The event (and its allocation) only when a plugin listens.
-        if (callEvent)
+        // The events only when a plugin listens: the legacy one for every target, the per-role one for its role.
+        bool roleAny = false, roleAsync = false;
+        var roleEvent = Extension.FindSendPlayerData(target.ReferenceHub.roleManager.CurrentRole.RoleTypeId);
+        Extension.CountHandlers(roleEvent, ref roleAny, ref roleAsync);
+        if (legacyAny || roleAny)
         {
             Vector3 worldPosition = firstPersonModule.Position;
-            var ev = new SendDataPlayerEventArgs(receiver, target)
-            {
-                Position = worldPosition,
-                IsGrounded = isGrounded,
-                IsInvisible = isInvisible,
-                MovementState = movementState
-            };
-            PlayerEvents.SendPlayerData.InvokeSafely(ev);
+            var ev = legacyAsync || roleAsync ? new SendDataPlayerEventArgs(receiver, target) : SharedArgs;
+            ev.Reset(receiver, target);
+            ev.Position = worldPosition;
+            ev.IsGrounded = isGrounded;
+            ev.IsInvisible = isInvisible;
+            ev.MovementState = movementState;
+            if (legacyAny)
+                PlayerEvents.SendPlayerData.InvokeSafely(ev);
+            if (roleAny)
+                roleEvent.InvokeSafely(ev);
             isInvisible = ev.IsInvisible;
             movementState = ev.MovementState;
             isGrounded = ev.IsGrounded;
@@ -205,14 +215,20 @@ public class SendDataPlayerEventArgs : IPlayerEvent, IExiledEvent, IDeniableEven
     /// <summary>
     /// The player looking.
     /// </summary>
-    public Player Player { get; }
+    public Player Player { get; private set; }
 
     /// <summary>
     /// Allowed = the player can see <see cref="PlayerToSee"/> (it was the reverse before).
     /// </summary>
     bool IDeniableEvent.IsAllowed { get => !IsInvisible; set => IsInvisible = !value; }
 
-    public Player PlayerToSee { get; }
+    public Player PlayerToSee { get; private set; }
+
+    internal void Reset(Player player, Player playerToSee)
+    {
+        Player = player;
+        PlayerToSee = playerToSee;
+    }
 
     public PlayerMovementState MovementState { get; set; }
 
