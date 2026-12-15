@@ -20,9 +20,10 @@ public class LongAction
     public float TimeForEachSlice { get; }
     public Player Player { get; }
 
-    public Func<Player, bool> CheckAction { get; init; }
-    public Action<Player> EndAction { get; init; }
-    public IProgressActionDisplayer ProgressActionShower { get; init; }
+    // set (not init): the plugins compiled against 1.4 call these setters.
+    public Func<Player, bool> CheckAction { get; set; }
+    public Action<Player> EndAction { get; set; }
+    public IProgressActionDisplayer ProgressActionShower { get; set; }
     
     public LongAction(int totalSlice, float timeForAllAction, Player player)
     {

@@ -6,7 +6,8 @@ using Exiled.API.Extensions;
 using MEC;
 using PlayerRoles;
 using UserSettings.ServerSpecific;
-using static NineTailedFoxAnnouncer;
+using System.Text;
+using NorthwoodLib.Pools;
 
 namespace ToolForExiled;
 
@@ -45,6 +46,7 @@ public class ToolForExiledPlugin : Plugin<ToolForExiledConfig, ToolForExiledTran
     public override void OnEnabled()
     {
         ServerEvents.WaitingForPlayers.Subscribe(Rest);
+        PlayerEvents.Destroying.Subscribe(OnDestroying);
         Harmony.DEBUG = Config.Debug;
         Harmony.PatchAll();
         base.OnEnabled();
@@ -53,9 +55,12 @@ public class ToolForExiledPlugin : Plugin<ToolForExiledConfig, ToolForExiledTran
     public override void OnDisabled()
     {
         ServerEvents.WaitingForPlayers.Unsubscribe(Rest);
+        PlayerEvents.Destroying.Unsubscribe(OnDestroying);
         Harmony.UnpatchAll(Harmony.Id);
         base.OnDisabled();
     }
+
+    private void OnDestroying(DestroyingEventArgs ev) => Extension.Forget(ev.Player);
 
     public void Rest()
     {
@@ -86,9 +91,9 @@ public class ToolForExiledPlugin : Plugin<ToolForExiledConfig, ToolForExiledTran
             if (!string.IsNullOrEmpty(message))
             {
                 if (!string.IsNullOrEmpty(translation))
-                    Cassie.MessageTranslated(message, translation);
+                    Exiled.API.Features.Cassie.MessageTranslated(message, translation);
                 else
-                    Cassie.Message(message);
+                    Exiled.API.Features.Cassie.Message(message);
             }
         }
         catch (Exception e)
@@ -151,6 +156,40 @@ public class ToolForExiledPlugin : Plugin<ToolForExiledConfig, ToolForExiledTran
         withoutSpace = "";
         withSpace = "";
         return;
+    }
+
+    // NineTailedFoxAnnouncer a disparu en 14.2 : copie de son ConvertSCP.
+    public static void ConvertSCP(RoleTypeId role, out string withoutSpace, out string withSpace)
+    {
+        if (!PlayerRoleLoader.TryGetRoleTemplate(role, out PlayerRoleBase roleBase))
+        {
+            withoutSpace = string.Empty;
+            withSpace = string.Empty;
+            return;
+        }
+
+        ConvertSCP(roleBase.RoleName, out withoutSpace, out withSpace);
+    }
+
+    public static void ConvertSCP(string roleName, out string withoutSpace, out string withSpace)
+    {
+        var parts = roleName.Split('-', '\0');
+        if (parts.Length < 2)
+        {
+            Log.Error("Cassie role cannot be split by '-'. Possibly missing translation.");
+            withoutSpace = "404";
+            withSpace = "4 0 4";
+            return;
+        }
+
+        withoutSpace = parts[1];
+        StringBuilder builder = StringBuilderPool.Shared.Rent();
+        foreach (char c in withoutSpace)
+        {
+            builder.Append(c);
+            builder.Append(' ');
+        }
+        withSpace = StringBuilderPool.Shared.ToStringReturn(builder);
     }
 }
 

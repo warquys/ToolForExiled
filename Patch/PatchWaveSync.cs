@@ -9,9 +9,10 @@ namespace RespawnReplacer;
 [HarmonyPatch]
 public static class PatchWaveSync
 {
+    // Only the custom waves: clients do not know them. The vanilla ones keep their sync (respawn timer).
     [HarmonyPatch(typeof(WaveUpdateMessage), nameof(WaveUpdateMessage.ServerSendUpdate))]
     [HarmonyPrefix]
-    public static bool NoSync() => false;
+    public static bool NoSync(SpawnableWaveBase wave) => wave is not IVtCustomWave;
    
     // Do not CALL THE FUKING EXILED EVENT for safty
     [HarmonyPatch(typeof(WaveSpawner), nameof(WaveSpawner.SpawnWave))]
@@ -25,9 +26,9 @@ public static class PatchWaveSync
         try
         {
             Team spawnableTeam = wave.TargetFaction.GetSpawnableTeam();
-            List<ReferenceHub> availablePlayers = WaveSpawner.GetAvailablePlayers(spawnableTeam);
             int maxWaveSize = wave.MaxWaveSize;
-            int num = Mathf.Min(availablePlayers.Count, maxWaveSize);
+            ReferenceHub[] availablePlayers = WaveSpawner.GetAvailablePlayers(spawnableTeam, maxWaveSize, wave.RandomizeRoleAssignment);
+            int num = Mathf.Min(availablePlayers.Length, maxWaveSize);
             if (num <= 0)
             {
                 __result = list;
@@ -35,14 +36,13 @@ public static class PatchWaveSync
             }
             vtCustomWave.GenerateUnit();
 
-            IAnnouncedWave announcedWave = wave as IAnnouncedWave;
-            if (announcedWave != null)
-            {
-                announcedWave.Announcement.PlayAnnouncement();
-            }
-
-            list.AddRange(availablePlayers.GetRange(0, num));
+            for (int i = 0; i < num; i++)
+                list.Add(availablePlayers[i]);
             vtCustomWave.SpawnPlayer(list);
+
+            // 14.2 : l'annonce reçoit les joueurs apparus (comme WaveSpawner.SpawnWave).
+            if (wave is IAnnouncedWave announcedWave)
+                announcedWave.Announcement.PlayAnnouncement(list, announcedWave);
         }
         catch (Exception e)
         {

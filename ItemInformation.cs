@@ -1,4 +1,5 @@
 ﻿using Exiled.API.Features.Items;
+using Exiled.API.Features.Pickups;
 using Exiled.CustomItems.API.Features;
 using ExCustomItem = Exiled.CustomItems.API.Features.CustomItem;
 
@@ -85,6 +86,35 @@ Id {ItemId}");
                 goto default;
 
             // where add you code to check if the item is use or not...
+
+            default:
+                return false;
+        }
+    }
+
+    public bool IsValid(Pickup pickup, bool? isCustomItem = null)
+    {
+        if (pickup == null) return false;
+
+        switch (ItemSystem)
+        {
+            case ItemTypeSystem.Vanila:
+
+                if (isCustomItem == true)
+                    return false;
+
+                if (isCustomItem == null && pickup.IsCustom())
+                    return false;
+
+                if (pickup.Type < 0) return false;
+                return unchecked((uint)pickup.Type) == ItemId;
+
+            case ItemTypeSystem.CustomItemsExiled when isCustomItem ?? true:
+
+                if (CustomItem.TryGet(ItemId, out var customItem) && customItem != null)
+                    return customItem.Check(pickup);
+
+                goto default;
 
             default:
                 return false;

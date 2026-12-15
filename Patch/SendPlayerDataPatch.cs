@@ -19,16 +19,21 @@ namespace ToolForExiled.Patch;
 [HarmonyPatch]
 public static class SendPlayerDataPatch
 {
+    // When nobody is invisible and nobody listens to SendPlayerData, the game's own code runs:
+    // the patch would only add work for each pair of players (40 players = 1 560 pairs per tick).
+    private static bool Needed => Extension.InvisibleCount != 0 || Extension.HasSendPlayerDataHandler;
+
     [HarmonyPrefix]
     [HarmonyPatch(typeof(FpcServerPositionDistributor), nameof(FpcServerPositionDistributor.GetNewSyncData))]
     public static bool GetNewData(ReferenceHub receiver, ReferenceHub target, FirstPersonMovementModule fpmm,
         bool isInvisible, out FpcSyncData __result)
     {
+        __result = default;
+        if (!Needed) return true;
         try
         {
-            var player = Player.Get(receiver);
-            var targetPlayer = Player.Get(target);
-            __result = GetSyncData(player, targetPlayer, fpmm, isInvisible, out _);
+            __result = GetSyncData(Player.Get(receiver), Player.Get(target), fpmm, isInvisible,
+                Extension.HasSendPlayerDataHandler, out _);
             return false;
         }
         catch (Exception ex)
@@ -43,136 +48,120 @@ public static class SendPlayerDataPatch
     [HarmonyPatch(typeof(FpcServerPositionDistributor), nameof(FpcServerPositionDistributor.WriteAll))]
     public static bool WriteAll(ReferenceHub receiver, NetworkWriter writer)
     {
+        if (!Needed) return true;
+
+        // Nothing must be written before the end: on failure the game's code takes over.
         try
         {
             ushort num = 0;
-            bool asVisiblityControler;
-            VisibilityController visibilityController;
-            if (receiver.roleManager.CurrentRole is ICustomVisibilityRole customVisibilityRole)
-            {
-                asVisiblityControler = true;
-                visibilityController = customVisibilityRole.VisibilityController;
-            }
-            else
-            {
-                asVisiblityControler = false;
-                visibilityController = null;
-            }
+            VisibilityController visibilityController = (receiver.roleManager.CurrentRole as ICustomVisibilityRole)?.VisibilityController;
             var playerReceiver = Player.Get(receiver);
+            bool callEvent = Extension.HasSendPlayerDataHandler;
             foreach (var hub in ReferenceHub.AllHubs)
             {
-                if (hub.isLocalPlayer) continue;
-                var targetPlayer = Player.Get(hub);
-                if (targetPlayer.Role.Base is not IFpcRole fpcRole) continue;
-                if (targetPlayer.NetId != receiver.netId)
-                {
-                    var isInvisible = asVisiblityControler && !visibilityController.ValidateVisibility(hub);
-                    PlayerValidatedVisibilityEventArgs playerValidatedVisibilityEventArgs = new PlayerValidatedVisibilityEventArgs(receiver, hub, !isInvisible);
-                    LabApi.Events.Handlers.PlayerEvents.OnValidatedVisibility(playerValidatedVisibilityEventArgs);
-                    isInvisible = !playerValidatedVisibilityEventArgs.IsVisible;
-                    var newSyncData = GetSyncData(playerReceiver, targetPlayer, fpcRole.FpcModule, isInvisible, out var canSee);
-                    if (!isInvisible && canSee)
-                    {
-                        FpcServerPositionDistributor._bufferPlayerIDs[num] = hub.PlayerId;
-                        FpcServerPositionDistributor._bufferSyncData[num] = newSyncData;
-                        num++;
-                    }
+                if (hub.isLocalPlayer || hub.netId == receiver.netId) continue;
+                if (hub.roleManager.CurrentRole is not IFpcRole fpcRole) continue;
 
-                    RoleTypeId role = FpcServerPositionDistributor.GetVisibleRole(receiver, hub);
-                    RoleTypeId? overiedRole = FpcServerPositionDistributor._roleSyncEvent?.Invoke(hub, receiver, role);
+                var isInvisible = visibilityController != null && !visibilityController.ValidateVisibility(hub);
+                PlayerValidatedVisibilityEventArgs playerValidatedVisibilityEventArgs = new PlayerValidatedVisibilityEventArgs(receiver, hub, !isInvisible);
+                LabApi.Events.Handlers.PlayerEvents.OnValidatedVisibility(playerValidatedVisibilityEventArgs);
+                isInvisible = !playerValidatedVisibilityEventArgs.IsVisible;
+
+                var newSyncData = GetSyncData(playerReceiver, Player.Get(hub), fpcRole.FpcModule, isInvisible, callEvent, out var canSee);
+                if (canSee)
+                {
+                    FpcServerPositionDistributor._bufferPlayerIDs[num] = hub.PlayerId;
+                    FpcServerPositionDistributor._bufferSyncData[num] = newSyncData;
+                    num++;
+                }
+
+                // Same as the game: the role sync event may write fake role data (Exiled ChangeAppearance),
+                // it needs a real writer (null made Exiled throw and the whole message was lost).
+                RoleTypeId role = FpcServerPositionDistributor.GetVisibleRole(receiver, hub);
+                NetworkWriterPooled roleWriter = NetworkWriterPool.Get();
+                try
+                {
+                    RoleTypeId? overiedRole = FpcServerPositionDistributor._roleSyncEvent?.Invoke(hub, receiver, role, roleWriter);
                     if (overiedRole.HasValue)
-                    {
                         role = overiedRole.Value;
-                    }
 
                     if (!hub.roleManager.PreviouslySentRole.TryGetValue(receiver.netId, out var value) || value != role)
-                    {
-                        FpcServerPositionDistributor.SendRole(receiver, hub, role);
-                    }
+                        FpcServerPositionDistributor.SendRole(receiver, hub, role, roleWriter);
                 }
-                //else
-                //{
-                //    if (!player.refreshHorizontalRotation && !player.refreshVerticalRotation) continue;
-                //    var newSyncData = GetSelfPlayerData(player, fpcRole.FpcModule);
-                //    FpcServerPositionDistributor._bufferPlayerIDs[num] = player.PlayerId;
-                //    FpcServerPositionDistributor._bufferSyncData[num] = newSyncData;
-                //    num++;
-                //}
+                finally
+                {
+                    NetworkWriterPool.Return(roleWriter);
+                }
             }
+
             writer.WriteUShort(num);
             for (int i = 0; i < num; i++)
             {
                 writer.WriteRecyclablePlayerId(new RecyclablePlayerId(FpcServerPositionDistributor._bufferPlayerIDs[i]));
                 FpcServerPositionDistributor._bufferSyncData[i].Write(writer);
             }
+            return false;
         }
         catch (Exception ex)
         {
             Log.Error("Send Player Data Patch failed\n" + ex);
+            return true;
         }
-
-        return false;
     }
 
-    private static FpcSyncData GetSelfPlayerData(Player player, FirstPersonMovementModule firtstPersonModule)
+    private static bool IsHiddenFrom(InvisibleMode mode, Player receiver) => mode switch
     {
-        //if (player.refreshHorizontalRotation)
-        //{
-        //    firtstPersonModule.MouseLook.CurrentHorizontal = player.horizontalRotation;
-        //    player.refreshHorizontalRotation = false;
-        //}
-        //if (player.refreshVerticalRotation)
-        //{
-        //    firtstPersonModule.MouseLook.CurrentVertical = player.verticalRotation;
-        //    player.refreshVerticalRotation = false;
-        //}
-
-
-        var data = new FpcSyncData(default,
-        firtstPersonModule.SyncMovementState,
-        firtstPersonModule.IsGrounded,
-        new RelativePosition(Vector3.zero),
-        firtstPersonModule.MouseLook);
-        return data;
-    }
+        InvisibleMode.Full => true,
+        InvisibleMode.Alive or InvisibleMode.Ghost => receiver.IsAlive,
+        // InvisibleMode.Admin => !receiver.HasPermission("synapse.see.invisible"),
+        InvisibleMode.Visual => receiver.Role.Type is not RoleTypeId.Scp079 and not RoleTypeId.Scp939
+            and not RoleTypeId.Scp096 and not RoleTypeId.Spectator,
+        _ => false,
+    };
 
     private static FpcSyncData GetSyncData(Player receiver, Player target,
-        FirstPersonMovementModule firstPersonModule, bool isInvisible, out bool canSee)
+        FirstPersonMovementModule firstPersonModule, bool isInvisible, bool callEvent, out bool canSee)
     {
-        var prevSyncData = FpcServerPositionDistributor.GetPrevSyncData(receiver.ReferenceHub, target.ReferenceHub);
         if (receiver == null || target == null)
         {
             canSee = false;
             return default;
         }
-        var ev = new SendDataPlayerEventArgs(receiver, target)
-        {
-            Position = target.Position,
-            IsGrounded = firstPersonModule.IsGrounded,
-            IsInvisible = isInvisible,
-            MovementState = firstPersonModule.SyncMovementState
-        };
 
-        switch (target.InvisibleMode)
+        if (Extension.InvisibleCount != 0 && IsHiddenFrom(target.InvisibleMode, receiver))
+            isInvisible = true;
+
+        PlayerMovementState movementState = firstPersonModule.SyncMovementState;
+        bool isGrounded = firstPersonModule.IsGrounded;
+        // The game keeps the relative position of each player: computing it again (waypoint search) for each pair was costly.
+        RelativePosition position = firstPersonModule.RelativePosition;
+
+        // The event (and its allocation) only when a plugin listens.
+        if (callEvent)
         {
-            case InvisibleMode.Full:
-            case InvisibleMode.Alive or InvisibleMode.Ghost when receiver.IsAlive:
-            // case InvisibleMode.Admin when !player.HasPermission("synapse.see.invisible"):
-            case InvisibleMode.Visual when receiver.Role.Type is not RoleTypeId.Scp079 and not RoleTypeId.Scp939
-                and not RoleTypeId.Scp096 and not RoleTypeId.Spectator:
-                ev.IsInvisible = true;
-                break;
+            Vector3 worldPosition = firstPersonModule.Position;
+            var ev = new SendDataPlayerEventArgs(receiver, target)
+            {
+                Position = worldPosition,
+                IsGrounded = isGrounded,
+                IsInvisible = isInvisible,
+                MovementState = movementState
+            };
+            PlayerEvents.SendPlayerData.InvokeSafely(ev);
+            isInvisible = ev.IsInvisible;
+            movementState = ev.MovementState;
+            isGrounded = ev.IsGrounded;
+            if (ev.Position != worldPosition)
+                position = new RelativePosition(ev.Position);
         }
 
-        PlayerEvents.SendPlayerData.InvokeSafely(ev);
-
-        var syncData = ev.IsInvisible
+        var prevSyncData = FpcServerPositionDistributor.GetPrevSyncData(receiver.ReferenceHub, target.ReferenceHub);
+        var syncData = isInvisible
             ? default
-            : new FpcSyncData(prevSyncData, ev.MovementState, ev.IsGrounded,
-                new RelativePosition(ev.Position), firstPersonModule.MouseLook);
+            : new FpcSyncData(prevSyncData, movementState, isGrounded, position, firstPersonModule.MouseLook);
 
         FpcServerPositionDistributor.PreviouslySent[receiver.NetId][target.NetId] = syncData;
-        canSee = !ev.IsInvisible;
+        canSee = !isInvisible;
         return syncData;
     }
 }
@@ -218,7 +207,10 @@ public class SendDataPlayerEventArgs : IPlayerEvent, IExiledEvent, IDeniableEven
     /// </summary>
     public Player Player { get; }
 
-    bool IDeniableEvent.IsAllowed { get => IsInvisible; set => IsInvisible = value; }
+    /// <summary>
+    /// Allowed = the player can see <see cref="PlayerToSee"/> (it was the reverse before).
+    /// </summary>
+    bool IDeniableEvent.IsAllowed { get => !IsInvisible; set => IsInvisible = !value; }
 
     public Player PlayerToSee { get; }
 
