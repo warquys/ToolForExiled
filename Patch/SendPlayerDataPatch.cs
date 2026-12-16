@@ -23,6 +23,50 @@ public static class SendPlayerDataPatch
     // the patch would only add work for each pair of players (40 players = 1 560 pairs per tick).
     private static bool Needed => Extension.InvisibleCount != 0 || Extension.HasSendPlayerDataHandler;
 
+    // One ValidatedVisibility args instance per pair and per tick was the largest allocation source of a busy
+    // server (40 players: 1 560 per tick). LabAPI subscribers read it synchronously, so a single instance is
+    // reused; its get-only Player and Target are set through a dynamic method (null if LabAPI renames them).
+    private static PlayerValidatedVisibilityEventArgs sharedVisibilityArgs;
+    private static readonly Action<PlayerValidatedVisibilityEventArgs, LabApi.Features.Wrappers.Player, LabApi.Features.Wrappers.Player> setVisibilityPlayers = BuildVisibilitySetter();
+
+    private static PlayerValidatedVisibilityEventArgs VisibilityArgs(ReferenceHub observer, ReferenceHub target, bool isVisible)
+    {
+        if (setVisibilityPlayers == null || sharedVisibilityArgs == null)
+            return sharedVisibilityArgs = new PlayerValidatedVisibilityEventArgs(observer, target, isVisible);
+        setVisibilityPlayers(sharedVisibilityArgs, LabApi.Features.Wrappers.Player.Get(observer), LabApi.Features.Wrappers.Player.Get(target));
+        sharedVisibilityArgs.IsVisible = isVisible;
+        return sharedVisibilityArgs;
+    }
+
+    private static Action<PlayerValidatedVisibilityEventArgs, LabApi.Features.Wrappers.Player, LabApi.Features.Wrappers.Player> BuildVisibilitySetter()
+    {
+        try
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var type = typeof(PlayerValidatedVisibilityEventArgs);
+            var player = type.GetField("<Player>k__BackingField", flags);
+            var target = type.GetField("<Target>k__BackingField", flags);
+            if (player == null || target == null) return null;
+            var method = new System.Reflection.Emit.DynamicMethod("SetVisibilityPlayers", typeof(void),
+                [type, typeof(LabApi.Features.Wrappers.Player), typeof(LabApi.Features.Wrappers.Player)], typeof(SendPlayerDataPatch).Module, true);
+            var il = method.GetILGenerator();
+            il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+            il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+            il.Emit(System.Reflection.Emit.OpCodes.Stfld, player);
+            il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+            il.Emit(System.Reflection.Emit.OpCodes.Ldarg_2);
+            il.Emit(System.Reflection.Emit.OpCodes.Stfld, target);
+            il.Emit(System.Reflection.Emit.OpCodes.Ret);
+            return (Action<PlayerValidatedVisibilityEventArgs, LabApi.Features.Wrappers.Player, LabApi.Features.Wrappers.Player>)
+                method.CreateDelegate(typeof(Action<PlayerValidatedVisibilityEventArgs, LabApi.Features.Wrappers.Player, LabApi.Features.Wrappers.Player>));
+        }
+        catch (Exception e)
+        {
+            Log.Debug("ValidatedVisibility args are not reused: " + e.Message);
+            return null;
+        }
+    }
+
     [HarmonyPrefix]
     [HarmonyPatch(typeof(FpcServerPositionDistributor), nameof(FpcServerPositionDistributor.GetNewSyncData))]
     public static bool GetNewData(ReferenceHub receiver, ReferenceHub target, FirstPersonMovementModule fpmm,
@@ -65,7 +109,7 @@ public static class SendPlayerDataPatch
                 if (hub.roleManager.CurrentRole is not IFpcRole fpcRole) continue;
 
                 var isInvisible = visibilityController != null && !visibilityController.ValidateVisibility(hub);
-                PlayerValidatedVisibilityEventArgs playerValidatedVisibilityEventArgs = new PlayerValidatedVisibilityEventArgs(receiver, hub, !isInvisible);
+                PlayerValidatedVisibilityEventArgs playerValidatedVisibilityEventArgs = VisibilityArgs(receiver, hub, !isInvisible);
                 LabApi.Events.Handlers.PlayerEvents.OnValidatedVisibility(playerValidatedVisibilityEventArgs);
                 isInvisible = !playerValidatedVisibilityEventArgs.IsVisible;
 
