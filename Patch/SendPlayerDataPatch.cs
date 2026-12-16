@@ -198,9 +198,9 @@ public static class SendPlayerDataPatch
             ev.IsGrounded = isGrounded;
             ev.IsInvisible = isInvisible;
             ev.MovementState = movementState;
-            if (legacyAny && !Extension.InvokeDirect(PlayerEvents.SendPlayerData, ev))
+            if (legacyAny)
                 PlayerEvents.SendPlayerData.InvokeSafely(ev);
-            if (roleAny && !Extension.InvokeDirect(roleEvent, ev))
+            if (roleAny)
                 roleEvent.InvokeSafely(ev);
             isInvisible = ev.IsInvisible;
             movementState = ev.MovementState;
