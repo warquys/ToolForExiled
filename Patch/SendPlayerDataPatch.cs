@@ -59,17 +59,18 @@ public static class SendPlayerDataPatch
             var playerReceiver = GetPlayer(receiver);
             bool legacyAny = false, legacyAsync = false;
             Extension.CountHandlers(PlayerEvents.SendPlayerData, ref legacyAny, ref legacyAsync);
-            foreach (var hub in ReferenceHub.AllHubs)
+            var targets = FrameTargets();
+            for (int t = 0; t < targets.Count; t++)
             {
-                if (hub.isLocalPlayer || hub.netId == receiver.netId) continue;
-                if (hub.roleManager.CurrentRole is not IFpcRole fpcRole) continue;
+                var (hub, netId, fpcRole, targetPlayer) = targets[t];
+                if (netId == receiver.netId) continue;
 
                 var isInvisible = visibilityController != null && !visibilityController.ValidateVisibility(hub);
                 PlayerValidatedVisibilityEventArgs playerValidatedVisibilityEventArgs = new PlayerValidatedVisibilityEventArgs(receiver, hub, !isInvisible);
                 LabApi.Events.Handlers.PlayerEvents.OnValidatedVisibility(playerValidatedVisibilityEventArgs);
                 isInvisible = !playerValidatedVisibilityEventArgs.IsVisible;
 
-                var newSyncData = GetSyncData(playerReceiver, GetPlayer(hub), fpcRole.FpcModule, isInvisible, legacyAny, legacyAsync, out var canSee);
+                var newSyncData = GetSyncData(playerReceiver, targetPlayer, fpcRole.FpcModule, isInvisible, legacyAny, legacyAsync, out var canSee);
                 if (canSee)
                 {
                     FpcServerPositionDistributor._bufferPlayerIDs[num] = hub.PlayerId;
@@ -118,16 +119,40 @@ public static class SendPlayerDataPatch
 
     private static Player GetPlayer(ReferenceHub hub)
     {
-        int frame = Time.frameCount;
-        if (frame != framePlayersFrame)
-        {
-            FramePlayers.Clear();
-            framePlayersFrame = frame;
-        }
-
+        CheckFrame();
         if (!FramePlayers.TryGetValue(hub, out var player))
             FramePlayers[hub] = player = Player.Get(hub);
         return player;
+    }
+
+    // The players whose position is sent (not the host, FPC role) with their Player: the same for every receiver of a frame.
+    private static readonly List<(ReferenceHub Hub, uint NetId, IFpcRole Role, Player Player)> Targets = new();
+    private static bool targetsValid;
+
+    private static List<(ReferenceHub Hub, uint NetId, IFpcRole Role, Player Player)> FrameTargets()
+    {
+        CheckFrame();
+        if (targetsValid)
+            return Targets;
+        Targets.Clear();
+        foreach (var hub in ReferenceHub.AllHubs)
+        {
+            if (hub.isLocalPlayer || hub.roleManager.CurrentRole is not IFpcRole fpcRole) continue;
+            Targets.Add((hub, hub.netId, fpcRole, GetPlayer(hub)));
+        }
+
+        targetsValid = true;
+        return Targets;
+    }
+
+    private static void CheckFrame()
+    {
+        int frame = Time.frameCount;
+        if (frame == framePlayersFrame)
+            return;
+        FramePlayers.Clear();
+        targetsValid = false;
+        framePlayersFrame = frame;
     }
 
     private sealed class ReferenceComparer : IEqualityComparer<ReferenceHub>
