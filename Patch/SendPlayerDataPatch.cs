@@ -34,7 +34,7 @@ public static class SendPlayerDataPatch
         {
             bool legacyAny = false, legacyAsync = false;
             Extension.CountHandlers(PlayerEvents.SendPlayerData, ref legacyAny, ref legacyAsync);
-            __result = GetSyncData(Player.Get(receiver), Player.Get(target), fpmm, isInvisible, legacyAny, legacyAsync, out _);
+            __result = GetSyncData(GetPlayer(receiver), GetPlayer(target), fpmm, isInvisible, legacyAny, legacyAsync, out _);
             return false;
         }
         catch (Exception ex)
@@ -56,7 +56,7 @@ public static class SendPlayerDataPatch
         {
             ushort num = 0;
             VisibilityController visibilityController = (receiver.roleManager.CurrentRole as ICustomVisibilityRole)?.VisibilityController;
-            var playerReceiver = Player.Get(receiver);
+            var playerReceiver = GetPlayer(receiver);
             bool legacyAny = false, legacyAsync = false;
             Extension.CountHandlers(PlayerEvents.SendPlayerData, ref legacyAny, ref legacyAsync);
             foreach (var hub in ReferenceHub.AllHubs)
@@ -69,7 +69,7 @@ public static class SendPlayerDataPatch
                 LabApi.Events.Handlers.PlayerEvents.OnValidatedVisibility(playerValidatedVisibilityEventArgs);
                 isInvisible = !playerValidatedVisibilityEventArgs.IsVisible;
 
-                var newSyncData = GetSyncData(playerReceiver, Player.Get(hub), fpcRole.FpcModule, isInvisible, legacyAny, legacyAsync, out var canSee);
+                var newSyncData = GetSyncData(playerReceiver, GetPlayer(hub), fpcRole.FpcModule, isInvisible, legacyAny, legacyAsync, out var canSee);
                 if (canSee)
                 {
                     FpcServerPositionDistributor._bufferPlayerIDs[num] = hub.PlayerId;
@@ -109,6 +109,34 @@ public static class SendPlayerDataPatch
             Log.Error("Send Player Data Patch failed\n" + ex);
             return true;
         }
+    }
+
+    // Player.Get(ReferenceHub) costs two Unity null checks, two gameObject reads and a dictionary lookup on a Unity object:
+    // called for each pair (1 560 times a tick with 40 players). One lookup per hub and per frame instead.
+    private static readonly Dictionary<ReferenceHub, Player> FramePlayers = new(ReferenceComparer.Instance);
+    private static int framePlayersFrame = -1;
+
+    private static Player GetPlayer(ReferenceHub hub)
+    {
+        int frame = Time.frameCount;
+        if (frame != framePlayersFrame)
+        {
+            FramePlayers.Clear();
+            framePlayersFrame = frame;
+        }
+
+        if (!FramePlayers.TryGetValue(hub, out var player))
+            FramePlayers[hub] = player = Player.Get(hub);
+        return player;
+    }
+
+    private sealed class ReferenceComparer : IEqualityComparer<ReferenceHub>
+    {
+        public static readonly ReferenceComparer Instance = new();
+
+        public bool Equals(ReferenceHub x, ReferenceHub y) => ReferenceEquals(x, y);
+
+        public int GetHashCode(ReferenceHub obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 
     private static bool IsHiddenFrom(InvisibleMode mode, Player receiver) => mode switch
