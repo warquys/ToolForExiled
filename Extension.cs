@@ -29,6 +29,14 @@ public static class Extension
     private static readonly Dictionary<Event<SendDataPlayerEventArgs>, (ICollection Sync, ICollection Async)> _handlerLists = new();
     private static readonly Dictionary<RoleTypeId, Event<SendDataPlayerEventArgs>> _sendPlayerDataByRole = new();
 
+    // Backing field of the LabAPI event PlayerEvents.ValidatedVisibility (read only, never written).
+    private static readonly FieldInfo ValidatedVisibilityField = typeof(LabApi.Events.Handlers.PlayerEvents).GetField(nameof(LabApi.Events.Handlers.PlayerEvents.ValidatedVisibility), BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+
+    /// <summary>
+    /// True when a plugin listens to the LabAPI event <c>PlayerEvents.ValidatedVisibility</c> (or when its field cannot be read).
+    /// </summary>
+    internal static bool HasValidatedVisibilityHandler => ValidatedVisibilityField == null || ValidatedVisibilityField.GetValue(null) != null;
+
     /// <summary>
     /// Same as <see cref="SendPlayerData"/>, but only called when the player to see has this role:
     /// prefer it, the legacy event is called for every pair of players at each tick.

@@ -60,15 +60,20 @@ public static class SendPlayerDataPatch
             bool legacyAny = false, legacyAsync = false;
             Extension.CountHandlers(PlayerEvents.SendPlayerData, ref legacyAny, ref legacyAsync);
             var targets = FrameTargets();
+            var visibilityListened = Extension.HasValidatedVisibilityHandler;
             for (int t = 0; t < targets.Count; t++)
             {
                 var (hub, netId, fpcRole, targetPlayer) = targets[t];
                 if (netId == receiver.netId) continue;
 
                 var isInvisible = visibilityController != null && !visibilityController.ValidateVisibility(hub);
-                PlayerValidatedVisibilityEventArgs playerValidatedVisibilityEventArgs = new PlayerValidatedVisibilityEventArgs(receiver, hub, !isInvisible);
-                LabApi.Events.Handlers.PlayerEvents.OnValidatedVisibility(playerValidatedVisibilityEventArgs);
-                isInvisible = !playerValidatedVisibilityEventArgs.IsVisible;
+                // The arguments (two Player.Get) were 40 % of the bytes allocated by a 40-player server: only built for a listener.
+                if (visibilityListened)
+                {
+                    PlayerValidatedVisibilityEventArgs playerValidatedVisibilityEventArgs = new PlayerValidatedVisibilityEventArgs(receiver, hub, !isInvisible);
+                    LabApi.Events.Handlers.PlayerEvents.OnValidatedVisibility(playerValidatedVisibilityEventArgs);
+                    isInvisible = !playerValidatedVisibilityEventArgs.IsVisible;
+                }
 
                 var newSyncData = GetSyncData(playerReceiver, targetPlayer, fpcRole.FpcModule, isInvisible, legacyAny, legacyAsync, out var canSee);
                 if (canSee)
