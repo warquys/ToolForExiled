@@ -25,7 +25,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-	  <PackageReference Include="ExMod.Exiled" Version="9.15.3" />
+	  <PackageReference Include="ExMod.Exiled" Version="10.0.0-beta1" />
 	  <PackageReference Include="Lib.Harmony" Version="2.2.2" />
 	  <PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3" PrivateAssets="all" />
 	</ItemGroup>
@@ -38,6 +38,10 @@
 		<Reference Include="UnityEngine.PhysicsModule" HintPath="$(SL_REFERENCES)\UnityEngine.PhysicsModule.dll" />
 		<Reference Include="UnityEngine.UI" HintPath="$(SL_REFERENCES)\UnityEngine.UI.dll" />
 		<Reference Include="UnityEngine.CoreModule" HintPath="$(SL_REFERENCES)\UnityEngine.CoreModule.dll" />
+		<!-- SCP:SL 15.0: MEC moved to DigitalDust, Discord to DiscordGameSDK. -->
+		<Reference Include="DigitalDust" HintPath="$(SL_REFERENCES)\DigitalDust.dll" Condition="Exists('$(SL_REFERENCES)\DigitalDust.dll')" />
+		<Reference Include="DiscordGameSDK" HintPath="$(SL_REFERENCES)\DiscordGameSDK.dll" Condition="Exists('$(SL_REFERENCES)\DiscordGameSDK.dll')" />
+		<Reference Include="Northwood.UnityTools" HintPath="$(SL_REFERENCES)\Northwood.UnityTools.dll" Condition="Exists('$(SL_REFERENCES)\Northwood.UnityTools.dll')" />
 		<Reference Include="AudioPlayer" HintPath="..\Ref\SCPSLAudioApi.dll" Condition="$(DefineConstants.Contains(SOUND_API_SUPPORTED))" />
 		<Reference Include="UncomplicatedCustomRoles" HintPath="..\Ref\UncomplicatedCustomRoles.dll" Condition="$(DefineConstants.Contains(UNCOMPLICATED_ROLE_SUPPORTED))" />
 	</ItemGroup>
